@@ -10,7 +10,13 @@ from app.routes.maintenance_requests import maintenance_requests_bp
 from app.routes.work_orders import work_orders_bp
 
 from app.extensions import db, migrate
-from app.models import User, Equipment, MaintenanceRequest, WorkOrder
+from app.models import (
+    User,
+    Equipment,
+    MaintenanceRequest,
+    WorkOrder,
+    WorkOrderHistory
+)
 
 load_dotenv()
 
