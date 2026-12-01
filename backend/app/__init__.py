@@ -1,9 +1,11 @@
 import os
 
+from app.extensions import db, migrate, jwt
 from flask import Flask, jsonify
 from flask_cors import CORS
 from dotenv import load_dotenv
 from sqlalchemy import text
+from app.routes.auth import auth_bp
 
 from app.routes.equipment import equipment_bp
 from app.routes.maintenance_requests import maintenance_requests_bp
@@ -17,6 +19,7 @@ from app.models import (
     WorkOrder,
     WorkOrderHistory
 )
+
 
 load_dotenv()
 
@@ -36,6 +39,7 @@ def create_app(test_config=None):
 
     app.config["SQLALCHEMY_DATABASE_URI"] = database_url
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+    app.config["JWT_SECRET_KEY"] = os.getenv("JWT_SECRET_KEY")
 
     app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
         "pool_pre_ping": True
@@ -54,6 +58,7 @@ def create_app(test_config=None):
     # Initialise database extensions HERE
     db.init_app(app)
     migrate.init_app(app, db)
+    jwt.init_app(app)
 
     CORS(app)
 
@@ -68,6 +73,10 @@ def create_app(test_config=None):
     app.register_blueprint(
     work_orders_bp,
     url_prefix="/api/work-orders"
+)
+    app.register_blueprint(
+    auth_bp,
+    url_prefix="/api/auth"
 )
 
     @app.route("/")

@@ -1,5 +1,6 @@
 
 from flask import Blueprint, jsonify, request
+from flask_jwt_extended import jwt_required, get_jwt
 from sqlalchemy.exc import IntegrityError
 
 from app.extensions import db
@@ -26,7 +27,19 @@ def equipment_to_dict(equipment):
     }
 
 
+def require_admin():
+    claims = get_jwt()
+
+    if claims.get("role") != "admin":
+        return jsonify({
+            "error": "Administrator permissions required"
+        }), 403
+
+    return None
+
+
 @equipment_bp.route("", methods=["GET"])
+@jwt_required()
 def get_equipment():
     equipment = Equipment.query.order_by(Equipment.id).all()
 
@@ -36,6 +49,7 @@ def get_equipment():
 
 
 @equipment_bp.route("/<int:equipment_id>", methods=["GET"])
+@jwt_required()
 def get_equipment_by_id(equipment_id):
     equipment = db.session.get(Equipment, equipment_id)
 
@@ -46,7 +60,12 @@ def get_equipment_by_id(equipment_id):
 
 
 @equipment_bp.route("", methods=["POST"])
+@jwt_required()
 def create_equipment():
+    admin_error = require_admin()
+    if admin_error:
+        return admin_error
+
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
@@ -89,7 +108,12 @@ def create_equipment():
 
 
 @equipment_bp.route("/<int:equipment_id>", methods=["PUT"])
+@jwt_required()
 def update_equipment(equipment_id):
+    admin_error = require_admin()
+    if admin_error:
+        return admin_error
+
     equipment = db.session.get(Equipment, equipment_id)
 
     if equipment is None:
@@ -139,7 +163,12 @@ def update_equipment(equipment_id):
 
 
 @equipment_bp.route("/<int:equipment_id>", methods=["DELETE"])
+@jwt_required()
 def delete_equipment(equipment_id):
+    admin_error = require_admin()
+    if admin_error:
+        return admin_error
+
     equipment = db.session.get(Equipment, equipment_id)
 
     if equipment is None:

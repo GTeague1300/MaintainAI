@@ -1,4 +1,3 @@
-
 import pytest
 
 from app.extensions import db
@@ -26,36 +25,37 @@ def setup_records(app):
         return user.id, equipment.id
 
 
-def test_get_all_maintenance_requests(client, setup_records):
+def test_get_all_maintenance_requests(admin_client, setup_records):
     user_id, equipment_id = setup_records
 
-    client.post("/api/maintenance-requests", json={
+    admin_client.post("/api/maintenance-requests", json={
         "title": "Pump inspection",
         "description": "Pump needs inspecting",
-        "user_id": user_id,
         "equipment_id": equipment_id
     })
 
-    response = client.get("/api/maintenance-requests")
+    response = admin_client.get("/api/maintenance-requests")
 
     assert response.status_code == 200
     assert len(response.json) == 1
     assert response.json[0]["title"] == "Pump inspection"
 
 
-def test_get_maintenance_request_by_id(client, setup_records):
+def test_get_maintenance_request_by_id(admin_client, setup_records):
     user_id, equipment_id = setup_records
 
-    create_response = client.post("/api/maintenance-requests", json={
-        "title": "Motor fault",
-        "description": "Motor making unusual noises",
-        "user_id": user_id,
-        "equipment_id": equipment_id
-    })
+    create_response = admin_client.post(
+        "/api/maintenance-requests",
+        json={
+            "title": "Motor fault",
+            "description": "Motor making unusual noises",
+            "equipment_id": equipment_id
+        }
+    )
 
     request_id = create_response.json["id"]
 
-    response = client.get(
+    response = admin_client.get(
         f"/api/maintenance-requests/{request_id}"
     )
 
@@ -64,23 +64,25 @@ def test_get_maintenance_request_by_id(client, setup_records):
     assert response.json["equipment_name"] == "Test Pump"
 
 
-def test_get_nonexistent_maintenance_request(client):
-    response = client.get("/api/maintenance-requests/999")
+def test_get_nonexistent_maintenance_request(admin_client):
+    response = admin_client.get("/api/maintenance-requests/999")
 
     assert response.status_code == 404
     assert response.json["error"] == "Maintenance request not found"
 
 
-def test_create_maintenance_request(client, setup_records):
+def test_create_maintenance_request(reporter_client, setup_records):
     user_id, equipment_id = setup_records
 
-    response = client.post("/api/maintenance-requests", json={
-        "title": "Broken pump",
-        "description": "Pump has stopped working",
-        "priority": "high",
-        "user_id": user_id,
-        "equipment_id": equipment_id
-    })
+    response = reporter_client.post(
+        "/api/maintenance-requests",
+        json={
+            "title": "Broken pump",
+            "description": "Pump has stopped working",
+            "priority": "high",
+            "equipment_id": equipment_id
+        }
+    )
 
     assert response.status_code == 201
     assert response.json["title"] == "Broken pump"
@@ -89,78 +91,97 @@ def test_create_maintenance_request(client, setup_records):
 
 
 def test_create_maintenance_request_without_title(
-    client, setup_records
+    reporter_client, setup_records
 ):
     user_id, equipment_id = setup_records
 
-    response = client.post("/api/maintenance-requests", json={
-        "description": "Pump has stopped working",
-        "user_id": user_id,
-        "equipment_id": equipment_id
-    })
+    response = reporter_client.post(
+        "/api/maintenance-requests",
+        json={
+            "description": "Pump has stopped working",
+            "equipment_id": equipment_id
+        }
+    )
 
     assert response.status_code == 400
     assert response.json["error"] == "A title is required"
 
 
 def test_create_maintenance_request_with_invalid_priority(
-    client, setup_records
+    reporter_client, setup_records
 ):
     user_id, equipment_id = setup_records
 
-    response = client.post("/api/maintenance-requests", json={
-        "title": "Pump fault",
-        "description": "Pump making noise",
-        "priority": "critical",
-        "user_id": user_id,
-        "equipment_id": equipment_id
-    })
+    response = reporter_client.post(
+        "/api/maintenance-requests",
+        json={
+            "title": "Pump fault",
+            "description": "Pump making noise",
+            "priority": "critical",
+            "equipment_id": equipment_id
+        }
+    )
 
     assert response.status_code == 400
     assert response.json["error"] == "Invalid priority"
 
 
-def test_create_maintenance_request_with_invalid_user(client):
-    response = client.post("/api/maintenance-requests", json={
-        "title": "Pump fault",
-        "description": "Pump making noise",
-        "user_id": 999,
-        "equipment_id": 999
-    })
-
-    assert response.status_code == 404
-    assert response.json["error"] == "User not found"
-
-
 def test_create_maintenance_request_with_invalid_equipment(
-    client, setup_records
+    reporter_client
 ):
-    user_id, equipment_id = setup_records
-
-    response = client.post("/api/maintenance-requests", json={
-        "title": "Pump fault",
-        "description": "Pump making noise",
-        "user_id": user_id,
-        "equipment_id": 999
-    })
+    response = reporter_client.post(
+        "/api/maintenance-requests",
+        json={
+            "title": "Pump fault",
+            "description": "Pump making noise",
+            "equipment_id": 999
+        }
+    )
 
     assert response.status_code == 404
     assert response.json["error"] == "Equipment not found"
 
 
-def test_update_maintenance_request(client, setup_records):
+def test_user_cannot_create_request_for_another_user(
+    reporter_client, setup_records, app
+):
     user_id, equipment_id = setup_records
 
-    create_response = client.post("/api/maintenance-requests", json={
-        "title": "Pump fault",
-        "description": "Pump making noise",
-        "user_id": user_id,
-        "equipment_id": equipment_id
-    })
+    response = reporter_client.post(
+        "/api/maintenance-requests",
+        json={
+            "title": "Pump fault",
+            "description": "Pump making noise",
+            "user_id": 999,
+            "equipment_id": equipment_id
+        }
+    )
+
+    assert response.status_code == 201
+
+    with app.app_context():
+        reporter = User.query.filter_by(
+            email="reporter@test.com"
+        ).first()
+
+        assert response.json["user_id"] == reporter.id
+
+
+def test_update_maintenance_request(admin_client, setup_records):
+    user_id, equipment_id = setup_records
+
+    create_response = admin_client.post(
+        "/api/maintenance-requests",
+        json={
+            "title": "Pump fault",
+            "description": "Pump making noise",
+            "equipment_id": equipment_id
+        }
+    )
 
     request_id = create_response.json["id"]
 
-    response = client.put(
+    response = admin_client.put(
         f"/api/maintenance-requests/{request_id}",
         json={
             "priority": "urgent",
@@ -174,20 +195,22 @@ def test_update_maintenance_request(client, setup_records):
 
 
 def test_update_maintenance_request_with_invalid_status(
-    client, setup_records
+    admin_client, setup_records
 ):
     user_id, equipment_id = setup_records
 
-    create_response = client.post("/api/maintenance-requests", json={
-        "title": "Pump fault",
-        "description": "Pump making noise",
-        "user_id": user_id,
-        "equipment_id": equipment_id
-    })
+    create_response = admin_client.post(
+        "/api/maintenance-requests",
+        json={
+            "title": "Pump fault",
+            "description": "Pump making noise",
+            "equipment_id": equipment_id
+        }
+    )
 
     request_id = create_response.json["id"]
 
-    response = client.put(
+    response = admin_client.put(
         f"/api/maintenance-requests/{request_id}",
         json={"status": "completed"}
     )
@@ -196,25 +219,80 @@ def test_update_maintenance_request_with_invalid_status(
     assert response.json["error"] == "Invalid status"
 
 
-def test_delete_maintenance_request(client, setup_records):
+def test_reporter_cannot_update_maintenance_request(
+    reporter_client, setup_records
+):
     user_id, equipment_id = setup_records
 
-    create_response = client.post("/api/maintenance-requests", json={
-        "title": "Temporary fault",
-        "description": "Temporary test request",
-        "user_id": user_id,
-        "equipment_id": equipment_id
-    })
+    create_response = reporter_client.post(
+        "/api/maintenance-requests",
+        json={
+            "title": "Pump fault",
+            "description": "Pump making noise",
+            "equipment_id": equipment_id
+        }
+    )
 
     request_id = create_response.json["id"]
 
-    delete_response = client.delete(
+    response = reporter_client.put(
+        f"/api/maintenance-requests/{request_id}",
+        json={"status": "resolved"}
+    )
+
+    assert response.status_code == 403
+
+
+def test_delete_maintenance_request(admin_client, setup_records):
+    user_id, equipment_id = setup_records
+
+    create_response = admin_client.post(
+        "/api/maintenance-requests",
+        json={
+            "title": "Temporary fault",
+            "description": "Temporary test request",
+            "equipment_id": equipment_id
+        }
+    )
+
+    request_id = create_response.json["id"]
+
+    delete_response = admin_client.delete(
         f"/api/maintenance-requests/{request_id}"
     )
 
-    get_response = client.get(
+    get_response = admin_client.get(
         f"/api/maintenance-requests/{request_id}"
     )
 
     assert delete_response.status_code == 204
     assert get_response.status_code == 404
+
+
+def test_reporter_cannot_delete_maintenance_request(
+    reporter_client, setup_records
+):
+    user_id, equipment_id = setup_records
+
+    create_response = reporter_client.post(
+        "/api/maintenance-requests",
+        json={
+            "title": "Temporary fault",
+            "description": "Temporary test request",
+            "equipment_id": equipment_id
+        }
+    )
+
+    request_id = create_response.json["id"]
+
+    response = reporter_client.delete(
+        f"/api/maintenance-requests/{request_id}"
+    )
+
+    assert response.status_code == 403
+
+
+def test_maintenance_requests_require_authentication(client):
+    response = client.get("/api/maintenance-requests")
+
+    assert response.status_code == 401

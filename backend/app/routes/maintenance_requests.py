@@ -1,6 +1,6 @@
-
 from flask import Blueprint, request, jsonify
 from sqlalchemy.exc import IntegrityError
+from flask_jwt_extended import jwt_required, get_jwt, get_jwt_identity
 
 from app.extensions import db
 from app.models import MaintenanceRequest, User, Equipment
@@ -10,6 +10,18 @@ maintenance_requests_bp = Blueprint(
     "maintenance_requests",
     __name__
 )
+
+
+# Check whether the logged-in user has staff permissions
+def require_staff():
+    role = get_jwt().get("role")
+
+    if role not in ["engineer", "admin"]:
+        return jsonify({
+            "error": "Engineer or administrator permissions required"
+        }), 403
+
+    return None
 
 
 # Convert a maintenance request into a dictionary for JSON responses
@@ -29,10 +41,20 @@ def maintenance_request_to_dict(maintenance_request):
 
 # GET all maintenance requests
 @maintenance_requests_bp.route("", methods=["GET"])
+@jwt_required()
 def get_maintenance_requests():
-    requests = MaintenanceRequest.query.order_by(
+    role = get_jwt().get("role")
+
+    query = MaintenanceRequest.query.order_by(
         MaintenanceRequest.id
-    ).all()
+    )
+
+    # Reporters can only see their own requests
+    if role == "reporter":
+        user_id = int(get_jwt_identity())
+        query = query.filter_by(user_id=user_id)
+
+    requests = query.all()
 
     return jsonify([
         maintenance_request_to_dict(item) for item in requests
@@ -41,6 +63,7 @@ def get_maintenance_requests():
 
 # GET one maintenance request
 @maintenance_requests_bp.route("/<int:request_id>", methods=["GET"])
+@jwt_required()
 def get_maintenance_request(request_id):
     maintenance_request = db.session.get(
         MaintenanceRequest, request_id
@@ -49,6 +72,13 @@ def get_maintenance_request(request_id):
     if maintenance_request is None:
         return jsonify({"error": "Maintenance request not found"}), 404
 
+    role = get_jwt().get("role")
+    user_id = int(get_jwt_identity())
+
+    # Reporters can only view their own requests
+    if role == "reporter" and maintenance_request.user_id != user_id:
+        return jsonify({"error": "You cannot access this request"}), 403
+
     return jsonify(
         maintenance_request_to_dict(maintenance_request)
     ), 200
@@ -56,6 +86,7 @@ def get_maintenance_request(request_id):
 
 # CREATE a maintenance request
 @maintenance_requests_bp.route("", methods=["POST"])
+@jwt_required()
 def create_maintenance_request():
     data = request.get_json(silent=True)
 
@@ -65,7 +96,6 @@ def create_maintenance_request():
     title = data.get("title")
     description = data.get("description")
     priority = data.get("priority", "medium")
-    user_id = data.get("user_id")
     equipment_id = data.get("equipment_id")
 
     if not isinstance(title, str) or not title.strip():
@@ -77,17 +107,17 @@ def create_maintenance_request():
     if priority not in ["low", "medium", "high", "urgent"]:
         return jsonify({"error": "Invalid priority"}), 400
 
-    if not isinstance(user_id, int) or isinstance(user_id, bool):
-        return jsonify({"error": "A valid user_id is required"}), 400
-
     if not isinstance(equipment_id, int) or isinstance(equipment_id, bool):
         return jsonify({"error": "A valid equipment_id is required"}), 400
 
+    # Get the user ID from the authenticated token
+    user_id = int(get_jwt_identity())
     user = db.session.get(User, user_id)
-    equipment = db.session.get(Equipment, equipment_id)
 
-    if user is None:
-        return jsonify({"error": "User not found"}), 404
+    if user is None or not user.is_active:
+        return jsonify({"error": "Active user account required"}), 403
+
+    equipment = db.session.get(Equipment, equipment_id)
 
     if equipment is None:
         return jsonify({"error": "Equipment not found"}), 404
@@ -114,7 +144,13 @@ def create_maintenance_request():
 
 # UPDATE a maintenance request
 @maintenance_requests_bp.route("/<int:request_id>", methods=["PUT"])
+@jwt_required()
 def update_maintenance_request(request_id):
+    staff_error = require_staff()
+
+    if staff_error:
+        return staff_error
+
     maintenance_request = db.session.get(
         MaintenanceRequest, request_id
     )
@@ -161,7 +197,13 @@ def update_maintenance_request(request_id):
 
 # DELETE a maintenance request
 @maintenance_requests_bp.route("/<int:request_id>", methods=["DELETE"])
+@jwt_required()
 def delete_maintenance_request(request_id):
+    if get_jwt().get("role") != "admin":
+        return jsonify({
+            "error": "Administrator permissions required"
+        }), 403
+
     maintenance_request = db.session.get(
         MaintenanceRequest, request_id
     )
