@@ -284,8 +284,3 @@ def test_get_history_for_nonexistent_work_order(client):
     assert response.status_code == 404
     assert response.json["error"] == "Work order not found"
 
-def test_get_history_for_nonexistent_work_order(client):
-    response = client.get("/api/work-orders/999/history")
-
-    assert response.status_code == 404
-    assert response.json["error"] == "Work order not found"
