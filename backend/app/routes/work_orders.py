@@ -1,6 +1,7 @@
 
 from flask import Blueprint, jsonify, request
 from datetime import datetime, timezone
+from flask_jwt_extended import jwt_required, get_jwt, get_jwt_identity
 
 from app.extensions import db
 from app.models import (
@@ -10,7 +11,28 @@ from app.models import (
     WorkOrderHistory
 )
 
+
 work_orders_bp = Blueprint("work_orders", __name__)
+
+
+def current_user_id():
+    return int(get_jwt_identity())
+
+
+def require_admin():
+    if get_jwt().get("role") != "admin":
+        return jsonify({
+            "error": "Administrator permissions required"
+        }), 403
+
+    return None
+
+
+def engineer_can_access(work_order):
+    return (
+        get_jwt().get("role") == "engineer"
+        and work_order.assigned_to == current_user_id()
+    )
 
 
 def serialize_work_order(work_order):
@@ -34,10 +56,10 @@ def serialize_work_order(work_order):
     }
 
 
-def record_history(work_order_id, action, details):
+def record_history(work_order_id, changed_by, action, details):
     history_entry = WorkOrderHistory(
         work_order_id=work_order_id,
-        changed_by=None,
+        changed_by=changed_by,
         action=action,
         details=details
     )
@@ -61,9 +83,26 @@ def serialize_history(history_entry):
     }
 
 
+# GET all work orders
 @work_orders_bp.route("/", methods=["GET"])
+@jwt_required()
 def get_work_orders():
-    work_orders = WorkOrder.query.order_by(
+    role = get_jwt().get("role")
+
+    if role == "admin":
+        query = WorkOrder.query
+
+    elif role == "engineer":
+        query = WorkOrder.query.filter_by(
+            assigned_to=current_user_id()
+        )
+
+    else:
+        return jsonify({
+            "error": "You do not have permission to view work orders"
+        }), 403
+
+    work_orders = query.order_by(
         WorkOrder.created_at.desc()
     ).all()
 
@@ -73,7 +112,9 @@ def get_work_orders():
     ]), 200
 
 
+# GET one work order
 @work_orders_bp.route("/<int:work_order_id>", methods=["GET"])
+@jwt_required()
 def get_work_order(work_order_id):
     work_order = db.session.get(WorkOrder, work_order_id)
 
@@ -82,10 +123,19 @@ def get_work_order(work_order_id):
             "error": "Work order not found"
         }), 404
 
+    role = get_jwt().get("role")
+
+    if role != "admin" and not engineer_can_access(work_order):
+        return jsonify({
+            "error": "You do not have permission to view this work order"
+        }), 403
+
     return jsonify(serialize_work_order(work_order)), 200
 
 
+# GET work order history
 @work_orders_bp.route("/<int:work_order_id>/history", methods=["GET"])
+@jwt_required()
 def get_work_order_history(work_order_id):
     work_order = db.session.get(WorkOrder, work_order_id)
 
@@ -93,6 +143,13 @@ def get_work_order_history(work_order_id):
         return jsonify({
             "error": "Work order not found"
         }), 404
+
+    role = get_jwt().get("role")
+
+    if role != "admin" and not engineer_can_access(work_order):
+        return jsonify({
+            "error": "You do not have permission to view this work order"
+        }), 403
 
     history = WorkOrderHistory.query.filter_by(
         work_order_id=work_order_id
@@ -106,13 +163,20 @@ def get_work_order_history(work_order_id):
     ]), 200
 
 
+# CREATE a work order (admin only)
 @work_orders_bp.route("/", methods=["POST"])
+@jwt_required()
 def create_work_order():
-    data = request.get_json()
+    admin_error = require_admin()
 
-    if not data:
+    if admin_error:
+        return admin_error
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
         return jsonify({
-            "error": "Request body must contain JSON"
+            "error": "Request body must contain a JSON object"
         }), 400
 
     title = data.get("title")
@@ -120,14 +184,19 @@ def create_work_order():
     maintenance_request_id = data.get("maintenance_request_id")
     assigned_to = data.get("assigned_to")
 
-    if not title or not isinstance(title, str):
+    if not isinstance(title, str) or not title.strip():
         return jsonify({"error": "A valid title is required"}), 400
 
-    if not description or not isinstance(description, str):
+    if not isinstance(description, str) or not description.strip():
         return jsonify({"error": "A valid description is required"}), 400
 
-    if not isinstance(maintenance_request_id, int) or isinstance(maintenance_request_id, bool):
-        return jsonify({"error": "A valid maintenance request ID is required"}), 400
+    if (
+        not isinstance(maintenance_request_id, int)
+        or isinstance(maintenance_request_id, bool)
+    ):
+        return jsonify({
+            "error": "A valid maintenance request ID is required"
+        }), 400
 
     maintenance_request = db.session.get(
         MaintenanceRequest,
@@ -139,13 +208,24 @@ def create_work_order():
             "error": "Maintenance request not found"
         }), 404
 
+    engineer = None
+
     if assigned_to is not None:
-        if not isinstance(assigned_to, int) or isinstance(assigned_to, bool):
-            return jsonify({"error": "Invalid assigned engineer ID"}), 400
+        if (
+            not isinstance(assigned_to, int)
+            or isinstance(assigned_to, bool)
+        ):
+            return jsonify({
+                "error": "Invalid assigned engineer ID"
+            }), 400
 
         engineer = db.session.get(User, assigned_to)
 
-        if not engineer or engineer.role != "engineer" or not engineer.is_active:
+        if (
+            not engineer
+            or engineer.role != "engineer"
+            or not engineer.is_active
+        ):
             return jsonify({
                 "error": "Assigned user must be an active engineer"
             }), 400
@@ -161,8 +241,11 @@ def create_work_order():
     db.session.add(work_order)
     db.session.flush()
 
+    user_id = current_user_id()
+
     record_history(
         work_order.id,
+        user_id,
         "created",
         "Work order created"
     )
@@ -172,6 +255,7 @@ def create_work_order():
 
         record_history(
             work_order.id,
+            user_id,
             "engineer_assigned",
             f"Work order assigned to {engineer_name}"
         )
@@ -184,7 +268,9 @@ def create_work_order():
     }), 201
 
 
+# UPDATE a work order
 @work_orders_bp.route("/<int:work_order_id>", methods=["PUT"])
+@jwt_required()
 def update_work_order(work_order_id):
     work_order = db.session.get(WorkOrder, work_order_id)
 
@@ -193,14 +279,57 @@ def update_work_order(work_order_id):
             "error": "Work order not found"
         }), 404
 
-    data = request.get_json()
+    role = get_jwt().get("role")
 
-    if not data:
+    if role == "engineer":
+        if not engineer_can_access(work_order):
+            return jsonify({
+                "error": "You can only update work orders assigned to you"
+            }), 403
+
+    elif role != "admin":
         return jsonify({
-            "error": "Request body must contain JSON"
+            "error": "You do not have permission to update work orders"
+        }), 403
+
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict) or not data:
+        return jsonify({
+            "error": "Request body must contain update fields"
         }), 400
 
-    # Store existing values so we can identify changes.
+    if role == "engineer":
+        allowed_fields = ["status"]
+        allowed_statuses = ["in_progress", "completed"]
+    else:
+        allowed_fields = [
+            "title",
+            "description",
+            "assigned_to",
+            "maintenance_request_id",
+            "status"
+        ]
+        allowed_statuses = [
+            "open",
+            "assigned",
+            "in_progress",
+            "completed",
+            "cancelled"
+        ]
+
+    # Engineers can only update the status of their assigned work orders.
+    if role == "engineer" and any(key != "status" for key in data):
+        return jsonify({
+        "error": "Engineers can only update work order status"
+    }), 403
+
+    if any(key not in allowed_fields for key in data):
+        return jsonify({
+        "error": "Invalid update fields"
+    }), 400
+
+    # Store existing values to identify changes
     old_title = work_order.title
     old_description = work_order.description
     old_assigned_to = work_order.assigned_to
@@ -214,8 +343,13 @@ def update_work_order(work_order_id):
         work_order.title = data["title"].strip()
 
     if "description" in data:
-        if not isinstance(data["description"], str) or not data["description"].strip():
-            return jsonify({"error": "A valid description is required"}), 400
+        if (
+            not isinstance(data["description"], str)
+            or not data["description"].strip()
+        ):
+            return jsonify({
+                "error": "A valid description is required"
+            }), 400
 
         work_order.description = data["description"].strip()
 
@@ -223,12 +357,21 @@ def update_work_order(work_order_id):
         assigned_to = data["assigned_to"]
 
         if assigned_to is not None:
-            if not isinstance(assigned_to, int) or isinstance(assigned_to, bool):
-                return jsonify({"error": "Invalid assigned engineer ID"}), 400
+            if (
+                not isinstance(assigned_to, int)
+                or isinstance(assigned_to, bool)
+            ):
+                return jsonify({
+                    "error": "Invalid assigned engineer ID"
+                }), 400
 
             engineer = db.session.get(User, assigned_to)
 
-            if not engineer or engineer.role != "engineer" or not engineer.is_active:
+            if (
+                not engineer
+                or engineer.role != "engineer"
+                or not engineer.is_active
+            ):
                 return jsonify({
                     "error": "Assigned user must be an active engineer"
                 }), 400
@@ -238,10 +381,17 @@ def update_work_order(work_order_id):
     if "maintenance_request_id" in data:
         request_id = data["maintenance_request_id"]
 
-        if not isinstance(request_id, int) or isinstance(request_id, bool):
-            return jsonify({"error": "Invalid maintenance request ID"}), 400
+        if (
+            not isinstance(request_id, int)
+            or isinstance(request_id, bool)
+        ):
+            return jsonify({
+                "error": "Invalid maintenance request ID"
+            }), 400
 
-        maintenance_request = db.session.get(MaintenanceRequest, request_id)
+        maintenance_request = db.session.get(
+            MaintenanceRequest, request_id
+        )
 
         if not maintenance_request:
             return jsonify({
@@ -251,14 +401,6 @@ def update_work_order(work_order_id):
         work_order.maintenance_request_id = request_id
 
     if "status" in data:
-        allowed_statuses = [
-            "open",
-            "assigned",
-            "in_progress",
-            "completed",
-            "cancelled"
-        ]
-
         if data["status"] not in allowed_statuses:
             return jsonify({
                 "error": "Invalid work order status"
@@ -266,17 +408,20 @@ def update_work_order(work_order_id):
 
         work_order.status = data["status"]
 
-    # Update completion timestamp.
+    # Update completion timestamp
     if work_order.status == "completed":
         if work_order.completed_at is None:
             work_order.completed_at = datetime.now(timezone.utc)
     else:
         work_order.completed_at = None
 
-    # Record changes in the history table.
+    user_id = current_user_id()
+
+    # Record changes in the history table
     if old_title != work_order.title:
         record_history(
             work_order.id,
+            user_id,
             "details_updated",
             f"Title changed from '{old_title}' to '{work_order.title}'"
         )
@@ -284,6 +429,7 @@ def update_work_order(work_order_id):
     if old_description != work_order.description:
         record_history(
             work_order.id,
+            user_id,
             "details_updated",
             "Work order description updated"
         )
@@ -302,6 +448,7 @@ def update_work_order(work_order_id):
 
         record_history(
             work_order.id,
+            user_id,
             action,
             details
         )
@@ -309,6 +456,7 @@ def update_work_order(work_order_id):
     if old_request_id != work_order.maintenance_request_id:
         record_history(
             work_order.id,
+            user_id,
             "request_changed",
             f"Linked maintenance request changed from {old_request_id} "
             f"to {work_order.maintenance_request_id}"
@@ -317,6 +465,7 @@ def update_work_order(work_order_id):
     if old_status != work_order.status:
         record_history(
             work_order.id,
+            user_id,
             "status_changed",
             f"Status changed from {old_status} to {work_order.status}"
         )
@@ -329,8 +478,15 @@ def update_work_order(work_order_id):
     }), 200
 
 
+# DELETE a work order (admin only)
 @work_orders_bp.route("/<int:work_order_id>", methods=["DELETE"])
+@jwt_required()
 def delete_work_order(work_order_id):
+    admin_error = require_admin()
+
+    if admin_error:
+        return admin_error
+
     work_order = db.session.get(WorkOrder, work_order_id)
 
     if not work_order:
