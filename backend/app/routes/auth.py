@@ -15,10 +15,12 @@ password_hasher = PasswordHasher()
 @auth_bp.route("/register", methods=["POST"])
 def register():
 
-    data = request.get_json()
+    data = request.get_json(silent=True)
 
-    if not data:
-        return jsonify({"error": "Request body must contain JSON."}), 400
+    if not isinstance(data, dict):
+        return jsonify({
+        "error": "Request body must contain a JSON object."
+    }), 400
 
     first_name = data.get("first_name")
     last_name = data.get("last_name")
@@ -84,11 +86,13 @@ def register():
 @auth_bp.route("/login", methods=["POST"])
 def login():
 
-    data = request.get_json()
+    data = request.get_json(silent=True)
 
-    if not data:
-        return jsonify({"error": "Request body must contain JSON."}), 400
-
+    if not isinstance(data, dict):
+        return jsonify({
+        "error": "Request body must contain a JSON object."
+    }), 400
+    
     email = data.get("email")
     password = data.get("password")
 
