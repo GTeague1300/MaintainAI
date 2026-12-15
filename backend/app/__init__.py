@@ -6,10 +6,10 @@ from flask_cors import CORS
 from dotenv import load_dotenv
 from sqlalchemy import text
 from app.routes.auth import auth_bp
-
 from app.routes.equipment import equipment_bp
 from app.routes.maintenance_requests import maintenance_requests_bp
 from app.routes.work_orders import work_orders_bp
+from app.commands import create_admin
 
 from app.extensions import db, migrate
 from app.models import (
@@ -59,6 +59,9 @@ def create_app(test_config=None):
     db.init_app(app)
     migrate.init_app(app, db)
     jwt.init_app(app)
+
+
+    app.cli.add_command(create_admin)
 
     CORS(app)
 
